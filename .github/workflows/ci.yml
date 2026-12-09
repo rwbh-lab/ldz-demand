@@ -3,6 +3,7 @@ name: CI
 
 on:
   push:
+    branches: ["**"]  # not tags: a version tag runs the same checks in release.yml
   pull_request:
 
 jobs:
