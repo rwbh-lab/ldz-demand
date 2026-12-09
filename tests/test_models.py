@@ -199,3 +199,16 @@ def test_missing_runs_needs_inputs_and_no_stored_forecast():
     stored = pd.DataFrame([{"run_date": pd.Timestamp("2026-10-13"), "ldz": "GB", "statistic": "p50", "lead_days": 0}])
     store = _StubStore({"ens_ldz_daily": e, "demand_forecast_daily": stored})
     assert forecast.missing_runs(store) == ["2026-10-14"]   # 12th has no solar; 13th already forecast
+
+
+def test_missing_runs_skip_runs_older_than_the_lookback():
+    from ldz_demand.models import forecast
+
+    def ens(run):
+        return [{"run_date": pd.Timestamp(run), "ldz": "NT", "member": 1, "lead_days": 0, "membership": "sampled",
+                 "weighting": "gas", "variable": v, "value": 1.0} for v in ("t2m_heat", "ssrd")]
+    e = pd.DataFrame(ens("2025-12-15") + ens("2026-10-01") + ens("2026-10-14"))   # a backfilled winter run
+    store = _StubStore({"ens_ldz_daily": e, "demand_forecast_daily": pd.DataFrame(
+        [{"run_date": pd.Timestamp("2026-09-30"), "ldz": "GB", "statistic": "p50", "lead_days": 0}])})
+    assert forecast.missing_runs(store) == ["2026-10-01", "2026-10-14"]
+    assert forecast.missing_runs(store, lookback_days=7) == ["2026-10-14"]

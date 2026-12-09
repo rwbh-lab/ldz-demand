@@ -11,9 +11,10 @@ Final vs preliminary data: ERA5 is published with ~5 days' latency as preliminar
 is replaced by final ERA5 about 2-3 months later (values can change slightly). Months older than
 FINAL_AFTER_DAYS are downloaded once to era5_gb_YYYY-MM.nc and never fetched again. More recent
 months are downloaded to a new era5t_gb_YYYY-MM_pulled_<UTC time>.nc on each pull, unless an earlier
-pull already reaches the month's last day (then the next download is the final file); load_hourly uses the
-final file when present, else the latest preliminary one. So a daily refresh asks CDS for the current
-month (and the previous one for its last days), not every preliminary month again.
+pull already reaches the month's last day (then the next download is the final file) or the last day CDS has
+yet (a second run on the same day); load_hourly uses the final file when present, else the latest
+preliminary one. So a daily refresh asks CDS for the current month (and the previous one for its last
+days), not every preliminary month again, and a same-day rerun asks for nothing.
 
 A refresh makes one CDS request per month for all the variables that month needs (core and extra
 together: the Copernicus queue is the slow part), then saves each group to its own file. If CDS refuses
@@ -105,8 +106,12 @@ class ERA5Ingestor:
                 logger.info(f"{month}: {self.group}: final file exists, skipping")
                 return None
             return path
-        if self.complete_pull(month):
-            logger.info(f"{month}: {self.group}: preliminary file covers the whole month, skipping until final")
+        if self.complete_pull(month, today):
+            if self.complete_pull(month):
+                logger.info(f"{month}: {self.group}: preliminary file covers the whole month, skipping until final")
+            else:
+                logger.info(f"{month}: {self.group}: latest pull already reaches {_last_available(month, today)}, "
+                            "skipping (nothing newer on CDS yet)")
             return None
         pulled = pulled or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         return self.raw_dir / month[:4] / f"{self.prefix}t_gb_{month}_pulled_{pulled}.nc"
@@ -126,8 +131,9 @@ class ERA5Ingestor:
         today = today or date.today()
         return self.pull(start, _latest_month(today), today)
 
-    def complete_pull(self, month: str) -> bool:
-        """Whether the latest preliminary pull of month already reaches its last day."""
+    def complete_pull(self, month: str, today: date | None = None) -> bool:
+        """Whether the latest preliminary pull of month already reaches its last day, or with today, the last
+        day CDS has for it yet (so a second run on the same day doesn't queue the same request again)."""
         _, prelim_name = _names(self.group)
         pulls = sorted((m.group(2), p) for p in (self.raw_dir / month[:4]).glob("*.nc")
                        if (m := prelim_name.fullmatch(p.name)) and m.group(1) == month)
@@ -136,7 +142,7 @@ class ERA5Ingestor:
         with xr.open_dataset(pulls[-1][1]) as ds:
             time = ds["valid_time"] if "valid_time" in ds.variables else ds["time"]
             last = pd.Timestamp(time.values.max())
-        return last.date() >= _month_end(month)
+        return last.date() >= (_month_end(month) if today is None else _last_available(month, today))
 
     def final_path(self, month: str) -> Path:
         return self.raw_dir / month[:4] / f"{self.prefix}_gb_{month}.nc"
@@ -154,7 +160,7 @@ class ERA5Ingestor:
 
 def cds_request(month: str, today: date, variables: list[str], area) -> dict:
     year, mon = month.split("-")
-    last_day = min(_month_end(month), today - timedelta(days=LATENCY_DAYS)).day
+    last_day = _last_available(month, today).day
     return {
         "product_type": ["reanalysis"],
         "variable": variables,
@@ -322,6 +328,11 @@ def _months(first: str, last: str):
     while current <= end:
         yield str(current)
         current += 1
+
+
+def _last_available(month: str, today: date) -> date:
+    """The last day of month that CDS has as of today (ERA5T runs LATENCY_DAYS behind)."""
+    return min(_month_end(month), today - timedelta(days=LATENCY_DAYS))
 
 
 def _month_end(month: str) -> date:
