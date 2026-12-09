@@ -205,7 +205,7 @@ NODES: tuple[Node, ...] = (
          at=(0, 5.15)),
     Node("o_forecast", 4, 4.8, "Demand forecasts",
          "Demand per LDZ for the next 15 days from each ensemble member: a distribution, not a point.",
-         modules=("models.forecast", "models.verification", "quickstart"), datasets=("demand_forecast_daily",), page="live_forecasts.py",
+         modules=("models.forecast", "models.verification", "models.backtest", "quickstart"), datasets=("demand_forecast_daily",), page="live_forecasts.py",
          files=("data/sample",), docs=("docs/methodology.md: 8", "docs/user_quickstart.md"),
          details=(("Now", "the final model on every member of a run: 50 demand paths per LDZ, lead days 0–13; "
                           "GB summed member by member"),
