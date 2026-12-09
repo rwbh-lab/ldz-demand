@@ -148,7 +148,7 @@ def latest_run() -> str | None:
             uk = written.replace(tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo("Europe/London"))
             value = f"{uk:%d %b %H:%M}"
         else:
-            last = store.last_date(DEMAND_FORECAST_DAILY)
+            last = store.last_date(DEMAND_FORECAST_DAILY, source="live")
             value = f"{last:%d %b}" if last else None
     except Exception:  # the byline must never break a page
         value = None

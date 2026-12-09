@@ -379,8 +379,10 @@ docker run --rm -v <raw dir>:/data/raw --env-file <db.env> --env-file <cds.env> 
 (add `--env-file <publish.env>`, or put `LDZ_PUBLISH_TOKEN` in one of the other files, to publish.)
 
 The database host must be reachable from inside a container: usually the server's LAN address rather
-than `localhost` or a VPN-only address. Migration 007 (`demand_forecast_daily`) must be applied
-(`python -m ldz_demand.db migrate`).
+than `localhost` or a VPN-only address. The migrations must be applied first (`python -m ldz_demand.db
+migrate`): nothing in the image or the job applies them. Apply a new one when you move to the release that
+needs it, before its first run: 008 (0.3.0) adds `source`, `model` ids and `release` to `demand_forecast_daily`
+([models.md](models.md)).
 
 **Scheduling.** Use whatever the host has; the job is one command either way. For example:
 

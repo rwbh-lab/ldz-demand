@@ -40,7 +40,7 @@ def forecast_new_runs() -> None:
 
     try:
         store = get_store(create_config())
-        latest_run, latest_forecast = store.last_date(ENS_LDZ_DAILY), store.last_date(DEMAND_FORECAST_DAILY)
+        latest_run, latest_forecast = store.last_date(ENS_LDZ_DAILY), store.last_date(DEMAND_FORECAST_DAILY, source="live")
         if latest_run is None or (latest_forecast is not None and latest_run <= latest_forecast):
             return
         runs = forecast.missing_runs(store)
