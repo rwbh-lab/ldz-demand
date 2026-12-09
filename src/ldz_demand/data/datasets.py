@@ -119,9 +119,11 @@ DEMAND_FORECAST_DAILY = Dataset(
         "statistic": "str",           # mean; p05 ... p95 (weather and model error); weather_p10 / weather_p90
         "value": "float",
         "unit": "str",                # GWh/day, total - DM (the model's target)
-        "model": "str",               # the fit used: models/data/final_fit.csv "fitted_on" date
+        "source": "str",              # live (the daily job) or backtest (a past run rerun; docs/models.md)
+        "model": "str",               # the model id, e.g. cwv-2026-10-14 (docs/models.md)
+        "release": "str",             # the package version that wrote the row
     },
-    keys=("run_date", "run_hour", "gas_day", "ldz", "statistic"),
+    keys=("run_date", "run_hour", "gas_day", "ldz", "statistic", "source", "model"),
     date_col="run_date",
 )
 

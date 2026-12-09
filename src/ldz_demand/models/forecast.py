@@ -34,6 +34,7 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
+from ldz_demand import __version__
 from ldz_demand.config import create_config
 from ldz_demand.data import ldz_energy as le
 from ldz_demand.data.datasets import DEMAND_FORECAST_DAILY, ENS_LDZ_DAILY
@@ -207,8 +208,14 @@ def statistics(fc: pd.DataFrame, pool: pd.DataFrame | None = None, seed: int | N
     out = pd.DataFrame(rows)
     out["run_date"], out["run_hour"] = run.normalize(), 0
     out["lead_days"] = (pd.to_datetime(out["gas_day"]) - run.normalize()).dt.days
-    out["unit"], out["model"] = "GWh/day", str(pd.read_csv(final.DATA_DIR / final.OUTPUT, comment="#")["fitted_on"].iloc[0])
+    out["unit"], out["source"], out["model"], out["release"] = "GWh/day", "live", model_id(), __version__
     return out.round({"value": 2})
+
+
+def model_id() -> str:
+    """The live model's id: cwv-<the fit's date> (models/data/final_fit.csv "fitted_on"). A changed model, refitted
+    or adjusted, is a new id: docs/models.md."""
+    return f"cwv-{pd.read_csv(final.DATA_DIR / final.OUTPUT, comment='#')['fitted_on'].iloc[0]}"
 
 
 PERIOD_PERCENTILES = (10, 50, 90)
@@ -249,7 +256,7 @@ def load_runs(store=None) -> pd.DataFrame:
     """Every stored forecast (statistics() rows): demand_forecast_daily, or the CSVs in OUT if the table isn't there."""
     store = store or get_store(create_config())
     try:
-        stored = store.read(DEMAND_FORECAST_DAILY)
+        stored = store.read(DEMAND_FORECAST_DAILY, source="live")
     except Exception:
         stored = pd.DataFrame()
     if not stored.empty:
@@ -331,7 +338,8 @@ def missing_runs(store=None, lookback_days: int = MISSING_LOOKBACK_DAYS) -> list
     usable = built.groupby("run_date")["variable"].nunique()
     runs = {pd.Timestamp(d).date() for d in usable[usable == 2].index}
     try:
-        stored = store.read(DEMAND_FORECAST_DAILY, start=since, ldz="GB", statistic="p50", lead_days=0)
+        stored = store.read(DEMAND_FORECAST_DAILY, start=since, source="live", ldz="GB", statistic="p50",
+                            lead_days=0)
         done = {pd.Timestamp(d).date() for d in stored["run_date"].unique()}
     except Exception:  # no table yet
         done = set()

@@ -234,7 +234,7 @@ def test_missing_runs_needs_inputs_and_no_stored_forecast():
                 for v in variables]
     e = pd.DataFrame(ens("2026-10-12", ["t2m_heat"]) + ens("2026-10-13", ["t2m_heat", "ssrd"])
                      + ens("2026-10-14", ["t2m_heat", "ssrd"]))
-    stored = pd.DataFrame([{"run_date": pd.Timestamp("2026-10-13"), "ldz": "GB", "statistic": "p50", "lead_days": 0}])
+    stored = pd.DataFrame([{"run_date": pd.Timestamp("2026-10-13"), "ldz": "GB", "statistic": "p50", "lead_days": 0, "source": "live"}])
     store = _StubStore({"ens_ldz_daily": e, "demand_forecast_daily": stored})
     assert forecast.missing_runs(store) == ["2026-10-14"]   # 12th has no solar; 13th already forecast
 
@@ -248,7 +248,7 @@ def test_missing_runs_skip_runs_older_than_the_lookback():
                 for v in ("t2m_heat", "ssrd")]
     e = pd.DataFrame(ens("2025-12-15") + ens("2026-10-01") + ens("2026-10-14"))   # a backfilled winter run
     store = _StubStore({"ens_ldz_daily": e, "demand_forecast_daily": pd.DataFrame(
-        [{"run_date": pd.Timestamp("2026-09-30"), "ldz": "GB", "statistic": "p50", "lead_days": 0}])})
+        [{"run_date": pd.Timestamp("2026-09-30"), "ldz": "GB", "statistic": "p50", "lead_days": 0, "source": "live"}])})
     assert forecast.missing_runs(store) == ["2026-10-01", "2026-10-14"]
     assert forecast.missing_runs(store, lookback_days=7) == ["2026-10-14"]
 
@@ -273,3 +273,29 @@ def test_missing_runs_read_only_the_lookback_window():
     assert run_dates[0] == since and run_dates[-1] == latest
     assert store.reads["demand_forecast_daily"] == (since, None)
     assert forecast.missing_runs(_StubStore({})) == []   # nothing built yet
+
+
+def test_a_backtest_of_a_run_is_not_its_live_forecast():
+    from ldz_demand.models import forecast
+
+    e = pd.DataFrame([{"run_date": pd.Timestamp("2026-10-14"), "run_hour": 0, "member": 1,
+                       "gas_day": pd.Timestamp("2026-10-14"), "ldz": "NT", "lead_days": 0, "membership": "sampled",
+                       "weighting": "gas", "variable": v, "value": 1.0} for v in ("t2m_heat", "ssrd")])
+    stored = pd.DataFrame([{"run_date": pd.Timestamp(run), "ldz": "GB", "statistic": "p50", "lead_days": 0,
+                            "source": source, "model": model}
+                           for run, source, model in (("2026-10-13", "live", "cwv-2026-10-14"),
+                                                      ("2026-10-14", "backtest", "cwv-pre-winter-2526"))])
+    store = _StubStore({"ens_ldz_daily": e, "demand_forecast_daily": stored})
+    assert forecast.missing_runs(store) == ["2026-10-14"]   # only backtested: still to forecast
+    assert set(forecast.load_runs(store)["source"]) == {"live"}
+
+
+def test_live_rows_name_their_source_model_and_release():
+    from ldz_demand import __version__
+    from ldz_demand.data.datasets import DEMAND_FORECAST_DAILY
+    from ldz_demand.models import forecast
+
+    assert forecast.model_id().startswith("cwv-20")   # cwv-<fit date>
+    assert {"source", "model", "release"} <= set(DEMAND_FORECAST_DAILY.keys) | set(DEMAND_FORECAST_DAILY.columns)
+    assert {"source", "model"} <= set(DEMAND_FORECAST_DAILY.keys) and "release" not in DEMAND_FORECAST_DAILY.keys
+    assert __version__
