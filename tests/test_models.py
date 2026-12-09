@@ -188,6 +188,32 @@ def test_forecast_warm_up_uses_only_era5_available_at_issue():
     assert bridged == forecast.ERA5_LAG_DAYS - 1
 
 
+def test_warm_up_bridges_from_the_latest_run_and_reads_only_the_days_without_era5():
+    from ldz_demand.models import forecast
+
+    run = pd.Timestamp("2026-10-20")
+    days = pd.date_range(run - pd.Timedelta(days=forecast.HISTORY_DAYS), run - pd.Timedelta(days=1))
+    inputs = {"NT": pd.DataFrame({"t2m": 10.0, "ws10": 5.0, "ssrd": 100.0}, index=days)}
+    rows = [{"run_date": r, "run_hour": 0, "member": m, "gas_day": r + pd.Timedelta(days=lead), "lead_days": lead,
+             "ldz": "NT", "membership": "sampled", "weighting": "gas", "variable": "t2m_heat", "method": "flat",
+             "coverage_h": 24, "value": float(r.day) + m}               # a run's value: its day of month (+ member)
+            for r in pd.date_range(run - pd.Timedelta(days=30), run - pd.Timedelta(days=1))
+            for lead in range(15) for m in (0, 2)]
+
+    class Recording(_StubStore):
+        def read(self, dataset, start=None, end=None, **filters):
+            self.gas_days = filters.get("gas_day")
+            return super().read(dataset, start, end, **filters)
+
+    store = Recording({"ens_ldz_daily": pd.DataFrame(rows)})
+    past, bridged = forecast.history(run, inputs, store, ldzs=["NT"])
+    no_era5 = days[days > run - pd.Timedelta(days=forecast.ERA5_LAG_DAYS)]
+    assert list(store.gas_days) == list(no_era5)                       # not 60 days of every run
+    t = past["NT"]["t2m"]
+    assert (t.loc[no_era5] == [d.day + 1.0 for d in no_era5]).all()     # the run that day, lead 0, member mean
+    assert (t.drop(no_era5) == 10.0).all() and bridged == len(no_era5)
+
+
 def test_missing_runs_needs_inputs_and_no_stored_forecast():
     from ldz_demand.models import forecast
 

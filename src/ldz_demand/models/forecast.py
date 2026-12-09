@@ -99,18 +99,14 @@ def history(run_date, inputs: dict[str, pd.DataFrame], store=None, ldzs=LDZS) ->
     store = store or get_store(create_config())
     run = pd.Timestamp(run_date)
     days = pd.date_range(run - pd.Timedelta(days=HISTORY_DAYS), run - pd.Timedelta(days=1))
-    membership, weighting = ex.INPUTS[final.MODEL.input]
-    earlier = store.read(ENS_LDZ_DAILY, start=days[0].date(), end=days[-1].date(), membership=membership,
-                         variable="t2m_heat")
-    earlier = earlier[(earlier["weighting"] == weighting) & (earlier["coverage_h"] >= MIN_COVERAGE_H)]
-    # each day from the most recent run covering it (its shortest lead)
-    earlier = earlier[earlier["gas_day"] < run].sort_values("lead_days")
-    bridge = earlier.groupby(["ldz", "gas_day", "lead_days"])["value"].mean().reset_index()
-    bridge = bridge.drop_duplicates(["ldz", "gas_day"]).set_index(["ldz", "gas_day"])["value"]
-    out, bridged = {}, 0
+    frames = {}
     for ldz in ldzs:
         f = inputs[ldz].reindex(days)[["t2m", "ws10", "ssrd"]].copy()
         f.loc[f.index > run - pd.Timedelta(days=ERA5_LAG_DAYS), "t2m"] = np.nan  # not yet available at issue
+        frames[ldz] = f
+    bridge = _bridge(run, days, sorted({d for f in frames.values() for d in f.index[f["t2m"].isna()]}), store, ldzs)
+    out, bridged = {}, 0
+    for ldz, f in frames.items():
         era5 = f["t2m"].notna()
         if ldz in bridge.index.get_level_values("ldz"):
             b = bridge.xs(ldz, level="ldz").reindex(days)
@@ -120,6 +116,32 @@ def history(run_date, inputs: dict[str, pd.DataFrame], store=None, ldzs=LDZS) ->
         bridged = max(bridged, int((~era5).sum()))
         out[ldz] = f
     return out, bridged
+
+
+def _bridge(run: pd.Timestamp, days: pd.DatetimeIndex, needed: list, store, ldzs) -> pd.Series:
+    """Per (ldz, gas_day) of the needed days (no ERA5): the ensemble mean of the most recent run covering it
+    (its shortest lead). Reads only those gas days, and first only the runs from the first needed day on (each
+    day's own run, lead 0, is usually there); the whole window (days[0] to the day before the run) only if a
+    day is still uncovered. The most recent covering run wins either way, so the answer is the same as reading
+    every row of 60 days of runs, which took ~80 s a run (~585k rows)."""
+    if not needed:
+        return pd.Series(dtype=float, index=pd.MultiIndex.from_tuples([], names=["ldz", "gas_day"]))
+    membership, weighting = ex.INPUTS[final.MODEL.input]
+    gas_days = [pd.Timestamp(d) for d in needed]
+
+    def read(first: pd.Timestamp) -> pd.Series:
+        earlier = store.read(ENS_LDZ_DAILY, start=first.date(), end=days[-1].date(), membership=membership,
+                             variable="t2m_heat", gas_day=gas_days)
+        earlier = earlier[(earlier["weighting"] == weighting) & (earlier["coverage_h"] >= MIN_COVERAGE_H)]
+        earlier = earlier[earlier["gas_day"] < run].sort_values("lead_days")
+        bridge = earlier.groupby(["ldz", "gas_day", "lead_days"])["value"].mean().reset_index()
+        return bridge.drop_duplicates(["ldz", "gas_day"]).set_index(["ldz", "gas_day"])["value"]
+
+    bridge = read(max(days[0], gas_days[0]))
+    covered = bridge.groupby(level="ldz").size().reindex(list(ldzs), fill_value=0)
+    if (covered < len(gas_days)).any():
+        bridge = read(days[0])
+    return bridge
 
 
 def forecast(run_date, fits=None, inputs=None, store=None, ldzs=LDZS) -> pd.DataFrame:
