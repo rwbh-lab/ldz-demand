@@ -394,6 +394,28 @@ than `localhost` or a VPN-only address. Migration 007 (`demand_forecast_daily`) 
 - **Without Docker:** the same jobs run directly, `python -m ldz_demand.jobs daily`, with the
   `weather,db,forecast,dashboard` extras installed and `config/local.ini` pointing at the archive and the database.
 
+**Releases (optional).** Instead of building the image on each host, a host can run the newest release.
+`azure-pipelines.yml` is the release pipeline (Azure Pipelines; free tier): on a version tag it checks that
+the tag matches the package version, runs `deploy/ci/check.sh`, builds the image (tagged `latest` and
+`v<version>`, labelled with the version and commit) and publishes it as a pipeline artifact. No registry
+is needed. To release, bump the version in `pyproject.toml` and `src/ldz_demand/__init__.py`, merge, then
+push a tag: `git tag v0.2.0 && git push <azure remote> v0.2.0`.
+
+On the host, `deploy/docker/run_release.sh` replaces the `docker run` command. Before each run it asks
+the pipeline for the newest release (with a read-only token, `azure.env`: see
+`deploy/docker/azure.env.example`), downloads and loads it only if it is new, keeps the last two
+tarballs to roll back, and logs which version runs. The host only makes outgoing requests. If the check
+fails (no network, an expired token), it logs a warning and runs the image it already has, so a failed
+release never costs a run:
+
+```bash
+LDZ_HOME=/path/to/ldz-demand ENV_FILES="db.env cds.env publish.env" sh deploy/docker/run_release.sh daily
+```
+
+`LDZ_HOME` holds `raw/`, the settings files and `azure.env`; tarballs go to `LDZ_HOME/images/`. The first
+image has to come the old way (one `docker load` of a release, or a local build), because the check runs
+inside the image already there. To roll back, `docker load -i` the previous tarball.
+
 Archive contents at any time:
 `docker run --rm -v <raw dir>:/data/raw ldz-demand ldz_demand.data.ingest.ecmwf_ens status`.
 
@@ -608,6 +630,7 @@ print((100 * (total_kwh - parts) / total_kwh).describe())   # SE 2026: mean ~1%,
 | `python -m ldz_demand.models.forecast DATE… \| --missing` | Demand forecasts from ensemble runs → `demand_forecast_daily` |
 | `python -m ldz_demand.dashboard` | Serve all dashboard pages (overview at /), forecasting new ensemble runs first |
 | `python -m ldz_demand.jobs daily [--list]` | The scheduled daily job ([§5.4](#54-scheduled-jobs-docker)); usually run in the Docker image |
+| `python -m ldz_demand.release fetch --out DIR` | Download the newest release image if it is new (`AZDO_*` settings; `deploy/docker/run_release.sh` runs it) |
 | `python -m ldz_demand.db status` | MySQL: connection check + migration status |
 | `python -m ldz_demand.db migrate [--dry-run]` | MySQL: apply pending migrations |
 | `python -m ldz_demand.db draft DATASET` | Print a `CREATE TABLE` for a dataset (developers) |

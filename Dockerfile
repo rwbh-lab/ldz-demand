@@ -26,6 +26,14 @@ COPY data/sample ./data/sample
 
 # raw archive (ERA5, National Gas, ensemble runs) is mounted here
 VOLUME /data/raw
+# what this image is: the release pipeline passes the version and commit (the image has no git history);
+# the dashboard footer reads LDZ_COMMIT, deploy/docker/run_release.sh logs the labels
+ARG LDZ_VERSION=dev
+ARG LDZ_COMMIT=
+ENV LDZ_COMMIT=$LDZ_COMMIT
+LABEL org.opencontainers.image.title=ldz-demand \
+      org.opencontainers.image.version=$LDZ_VERSION \
+      org.opencontainers.image.revision=$LDZ_COMMIT
 
 ENTRYPOINT ["python", "-m"]
 CMD ["ldz_demand.data.ingest.ecmwf_ens", "refresh"]
