@@ -1,6 +1,6 @@
 # Manual LDZ decisions for local authorities after review (applied last). Our own.
 # ldz is an LDZ code, or "split" to mark an authority split when one LDZ's vote share hides a confirmed split.
-# Evidence: broker postcode search, 2026-10-12 (docs/review/ldz_postcode_checks.csv). Town-level fixes are in
+# Evidence: broker postcode search, 2026-10-12 (ldz_postcode_checks.csv). Town-level fixes are in
 # town_corrections.csv; these are only the decisions town votes can't make.
 lad23cd,ldz,reason
 E06000054,split,Wiltshire — Salisbury SP1 1EX -> SO2; Chippenham SN15 2RB -> SW2

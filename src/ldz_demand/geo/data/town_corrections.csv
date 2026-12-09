@@ -1,6 +1,6 @@
 # Towns listed under the wrong LDZ on the broker LDZ pages (our own review). Evidence: the same site's postcode
 # search (energybrokers.co.uk/gas/ldz-search, 2026-10-12) at a postcode in the town; the full log is
-# docs/review/ldz_postcode_checks.csv. Applied after matching, so every membership method (authority votes,
+# ldz_postcode_checks.csv. Applied after matching, so every membership method (authority votes,
 # Voronoi cells, hybrid) uses the corrected LDZ.
 ldz,town,correct_ldz,evidence
 NE,Barnsley,EM,S70 1SH -> EM1
