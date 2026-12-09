@@ -75,7 +75,10 @@ class MySQLStore:
 
     def last_date(self, dataset: Dataset, **filters) -> date | None:
         where, params, expanding = _where(dataset, None, None, filters)
-        query = sa.text(f"SELECT MAX(`{dataset.date_col}`) FROM `{dataset.name}`{where}")
+        # Newest first, first match: MySQL reads the key from its end and stops. MAX() with a filter on a later
+        # key column scanned the whole index (ens_ldz_daily: 30M rows, ~6 min to find nothing new to build).
+        col = f"`{dataset.date_col}`"
+        query = sa.text(f"SELECT {col} FROM `{dataset.name}`{where} ORDER BY {col} DESC LIMIT 1")
         if expanding:
             query = query.bindparams(*(sa.bindparam(name, expanding=True) for name in expanding))
         with self.engine.connect() as conn:
