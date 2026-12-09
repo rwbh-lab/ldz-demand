@@ -96,7 +96,8 @@ def snapshot_note() -> str:
 
 @cache
 def version() -> str:
-    """The package version and, in a git checkout, the commit the pages were built from (e.g. "0.1.0 · 5afaa84")."""
+    """The package version and the commit the pages were built from (e.g. "0.1.0 · 5afaa84"): from git in a
+    checkout, else from LDZ_COMMIT, which a released image carries (it has no git history)."""
     from importlib.metadata import PackageNotFoundError
     from importlib.metadata import version as package_version
 
@@ -109,6 +110,7 @@ def version() -> str:
                              cwd=os.path.dirname(__file__)).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         sha = ""
+    sha = sha or os.environ.get("LDZ_COMMIT", "").strip()[:7]
     return f"{v} · {sha}" if sha else v
 
 
