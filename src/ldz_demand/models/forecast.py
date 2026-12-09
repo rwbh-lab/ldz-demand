@@ -29,7 +29,7 @@ Demand here is total − DM (the model's target), in GWh/day.
 import argparse
 import logging
 import sys
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -49,6 +49,7 @@ logger = logging.getLogger(__name__)
 LEAD_DAYS = range(0, 14)    # lead day 14 isn't fully covered by the 360-hour run
 MIN_COVERAGE_H = 23
 HISTORY_DAYS = 60           # warm-up for the effective temperature
+MISSING_LOOKBACK_DAYS = 14  # --missing forecasts runs this recent (from the latest built run); older are hindcasts
 ERA5_LAG_DAYS = 6           # a run issued on day R could use ERA5 gas days up to R - ERA5_LAG_DAYS
 VARIABLES = {"t2m_heat": "t2m", "ws10": "ws10", "ssrd": "ssrd"}  # ensemble variable -> model input
 OUT = ex.RESULTS / "forecasts"
@@ -288,14 +289,19 @@ def _with_ranges(out: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def missing_runs(store=None) -> list[str]:
-    """Built ensemble runs with the model's inputs (t2m_heat and solar) but no stored forecast, oldest first."""
+def missing_runs(store=None, lookback_days: int = MISSING_LOOKBACK_DAYS) -> list[str]:
+    """Built ensemble runs with the model's inputs (t2m_heat and solar) but no stored forecast, oldest first.
+    Only runs within lookback_days of the latest built run: older ones (a backfilled season, say) are
+    hindcasts with an in-sample model, not live forecasts; forecast them by date if wanted."""
     store = store or get_store(create_config())
     membership, weighting = ex.INPUTS[final.MODEL.input]
     built = store.read(ENS_LDZ_DAILY, ldz="NT", member=1, lead_days=0, membership=membership, variable=["t2m_heat", "ssrd"])
     built = built[built["weighting"] == weighting]
     usable = built.groupby("run_date")["variable"].nunique()
     runs = {pd.Timestamp(d).date() for d in usable[usable == 2].index}
+    if runs:
+        since = max(runs) - timedelta(days=lookback_days)
+        runs = {d for d in runs if d >= since}
     try:
         stored = store.read(DEMAND_FORECAST_DAILY, ldz="GB", statistic="p50", lead_days=0)
         done = {pd.Timestamp(d).date() for d in stored["run_date"].unique()}

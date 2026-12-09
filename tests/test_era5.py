@@ -78,6 +78,13 @@ def test_preliminary_months_already_pulled_in_full_are_skipped(ingestor):
     assert len(ingestor.client.requests) == 3
 
 
+def test_same_day_rerun_requests_nothing(ingestor):
+    today = date(2026, 10, 11)
+    ingestor.refresh("2026-09", today)
+    assert ingestor.refresh("2026-09", today) == []  # October already pulled to the 5th, the last day CDS has
+    assert len(ingestor.client.requests) == 2
+
+
 def test_is_final():
     assert is_final("2026-06", date(2026, 10, 11))
     assert not is_final("2026-08", date(2026, 10, 11))
