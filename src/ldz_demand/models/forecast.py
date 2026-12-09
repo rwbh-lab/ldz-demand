@@ -317,15 +317,21 @@ def missing_runs(store=None, lookback_days: int = MISSING_LOOKBACK_DAYS) -> list
     hindcasts with an in-sample model, not live forecasts; forecast them by date if wanted."""
     store = store or get_store(create_config())
     membership, weighting = ex.INPUTS[final.MODEL.input]
-    built = store.read(ENS_LDZ_DAILY, ldz="NT", member=1, lead_days=0, membership=membership, variable=["t2m_heat", "ssrd"])
+    # Read through the key (run_date, run_hour, member, gas_day, ...): each run's own gas day, member 1 of
+    # its 00z run. Filtering only on columns later in the key scanned the whole of ens_ldz_daily (30M rows,
+    # ~7 min on the NAS) and a run_date range alone still read ~4M rows (~1 min); this reads ~2k (~1 s).
+    latest = store.last_date(ENS_LDZ_DAILY)   # no filter: MySQL reads the key's end
+    if latest is None:
+        return []
+    since = latest - timedelta(days=lookback_days)
+    days = [since + timedelta(days=i) for i in range(lookback_days + 1)]
+    built = store.read(ENS_LDZ_DAILY, run_date=days, run_hour=0, member=1, gas_day=days, ldz="NT",
+                       membership=membership, variable=["t2m_heat", "ssrd"])
     built = built[built["weighting"] == weighting]
     usable = built.groupby("run_date")["variable"].nunique()
     runs = {pd.Timestamp(d).date() for d in usable[usable == 2].index}
-    if runs:
-        since = max(runs) - timedelta(days=lookback_days)
-        runs = {d for d in runs if d >= since}
     try:
-        stored = store.read(DEMAND_FORECAST_DAILY, ldz="GB", statistic="p50", lead_days=0)
+        stored = store.read(DEMAND_FORECAST_DAILY, start=since, ldz="GB", statistic="p50", lead_days=0)
         done = {pd.Timestamp(d).date() for d in stored["run_date"].unique()}
     except Exception:  # no table yet
         done = set()

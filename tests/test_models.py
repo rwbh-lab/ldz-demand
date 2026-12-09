@@ -169,9 +169,20 @@ class _StubStore:
 
     def read(self, dataset, start=None, end=None, **filters):
         df = self.frames.get(dataset.name, pd.DataFrame(columns=list(dataset.columns)))
+        if start is not None:
+            df = df[pd.to_datetime(df[dataset.date_col]) >= pd.Timestamp(start)]
+        if end is not None:
+            df = df[pd.to_datetime(df[dataset.date_col]) <= pd.Timestamp(end)]
         for k, v in filters.items():
-            df = df[df[k].isin(v if isinstance(v, (list, tuple, set)) else [v])]
+            values = list(v) if isinstance(v, (list, tuple, set)) else [v]
+            if pd.api.types.is_datetime64_any_dtype(df[k]):
+                values = pd.to_datetime(values)   # the database compares dates with dates
+            df = df[df[k].isin(values)]
         return df
+
+    def last_date(self, dataset, **filters):
+        df = self.read(dataset, **filters)
+        return None if df.empty else pd.to_datetime(df[dataset.date_col]).max().date()
 
 
 def test_forecast_warm_up_uses_only_era5_available_at_issue():
@@ -218,8 +229,9 @@ def test_missing_runs_needs_inputs_and_no_stored_forecast():
     from ldz_demand.models import forecast
 
     def ens(run, variables):
-        return [{"run_date": pd.Timestamp(run), "ldz": "NT", "member": 1, "lead_days": 0, "membership": "sampled",
-                 "weighting": "gas", "variable": v, "value": 1.0} for v in variables]
+        return [{"run_date": pd.Timestamp(run), "run_hour": 0, "gas_day": pd.Timestamp(run), "ldz": "NT", "member": 1,
+                 "lead_days": 0, "membership": "sampled", "weighting": "gas", "variable": v, "value": 1.0}
+                for v in variables]
     e = pd.DataFrame(ens("2026-10-12", ["t2m_heat"]) + ens("2026-10-13", ["t2m_heat", "ssrd"])
                      + ens("2026-10-14", ["t2m_heat", "ssrd"]))
     stored = pd.DataFrame([{"run_date": pd.Timestamp("2026-10-13"), "ldz": "GB", "statistic": "p50", "lead_days": 0}])
@@ -231,10 +243,33 @@ def test_missing_runs_skip_runs_older_than_the_lookback():
     from ldz_demand.models import forecast
 
     def ens(run):
-        return [{"run_date": pd.Timestamp(run), "ldz": "NT", "member": 1, "lead_days": 0, "membership": "sampled",
-                 "weighting": "gas", "variable": v, "value": 1.0} for v in ("t2m_heat", "ssrd")]
+        return [{"run_date": pd.Timestamp(run), "run_hour": 0, "gas_day": pd.Timestamp(run), "ldz": "NT", "member": 1,
+                 "lead_days": 0, "membership": "sampled", "weighting": "gas", "variable": v, "value": 1.0}
+                for v in ("t2m_heat", "ssrd")]
     e = pd.DataFrame(ens("2025-12-15") + ens("2026-10-01") + ens("2026-10-14"))   # a backfilled winter run
     store = _StubStore({"ens_ldz_daily": e, "demand_forecast_daily": pd.DataFrame(
         [{"run_date": pd.Timestamp("2026-09-30"), "ldz": "GB", "statistic": "p50", "lead_days": 0}])})
     assert forecast.missing_runs(store) == ["2026-10-01", "2026-10-14"]
     assert forecast.missing_runs(store, lookback_days=7) == ["2026-10-14"]
+
+
+def test_missing_runs_read_only_the_lookback_window():
+    from ldz_demand.models import forecast
+
+    class Recording(_StubStore):
+        def read(self, dataset, start=None, end=None, **filters):
+            self.reads[dataset.name] = start, filters.get("run_date")
+            return super().read(dataset, start, end, **filters)
+
+    e = pd.DataFrame([{"run_date": pd.Timestamp(run), "run_hour": 0, "member": 1, "gas_day": pd.Timestamp(run),
+                       "ldz": "NT", "lead_days": 0, "membership": "sampled", "weighting": "gas", "variable": v,
+                       "value": 1.0} for run in ("2025-12-15", "2026-10-14") for v in ("t2m_heat", "ssrd")])
+    store = Recording({"ens_ldz_daily": e})
+    store.reads = {}
+    assert forecast.missing_runs(store) == ["2026-10-14"]
+    latest = pd.Timestamp("2026-10-14").date()
+    since = latest - pd.Timedelta(days=forecast.MISSING_LOOKBACK_DAYS)
+    _, run_dates = store.reads["ens_ldz_daily"]        # the window's dates, through the key: never the whole table
+    assert run_dates[0] == since and run_dates[-1] == latest
+    assert store.reads["demand_forecast_daily"] == (since, None)
+    assert forecast.missing_runs(_StubStore({})) == []   # nothing built yet
