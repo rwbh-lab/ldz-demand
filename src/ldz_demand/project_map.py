@@ -233,13 +233,13 @@ NODES: tuple[Node, ...] = (
          modules=("config",)),
     Node("x_jobs", None, 3, "Scheduled jobs (Docker)",
          "One daily job in a Docker image, run on a schedule by whatever host runs it.",
-         modules=("jobs", "release"),
-         files=("Dockerfile", "deploy/docker/compose.yaml", "deploy/docker/run_release.sh", "azure-pipelines.yml"),
+         modules=("jobs",),
+         files=("Dockerfile", "deploy/docker/compose.yaml", "deploy/docker/run_release.sh", ".github/workflows/release.yml"),
          details=(("Daily", "after the 00z run is complete (~09:30 UTC): the ensemble side by side with National Gas "
                             "and ERA5, then demand forecasts for every new run"),
                   ("Command", "docker compose -f deploy/docker/compose.yaml run --rm daily"),
-                  ("Releases", "a version tag builds the image in Azure Pipelines; run_release.sh fetches the "
-                               "newest before each run"))),
+                  ("Releases", "a version tag builds the image in GitHub Actions and pushes it to ghcr.io; "
+                               "run_release.sh pulls the newest before each run"))),
     Node("x_dashboard", None, 4, "Dashboard",
          "The marimo pages, served together, and their shared charts and theme; a static snapshot is hosted online.",
          modules=("dashboard", "publish", "charts.pages", "charts.style", "charts.ng_ldz_daily", "charts.era5", "charts.geography",

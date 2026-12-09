@@ -3,62 +3,43 @@
 #
 #   LDZ_HOME=/path/to/ldz-demand sh deploy/docker/run_release.sh [job]      (job: daily, the default)
 #
-# 1. Asks Azure Pipelines for the newest release (python -m ldz_demand.release, run in the image already
-#    here) and downloads it only if it is new. Needs $LDZ_HOME/azure.env: AZDO_ORG_URL, AZDO_PROJECT,
-#    AZDO_PIPELINE_ID and AZDO_TOKEN (a token with Build: Read only). Only outgoing HTTPS.
-# 2. Loads a new release into Docker (docker load); it is tagged ldz-demand:latest and ldz-demand:v<version>.
-# 3. Runs the job, as the docker run form in docs/user_guide.md §5.4.
+# 1. Pulls the newest release from the GitHub Container Registry (docker pull; only outgoing HTTPS, no
+#    login: the package is public). Docker downloads only the layers that changed.
+# 2. Runs the job, as the docker run form in docs/user_guide.md §5.4, and logs which version it is.
 #
-# If 1 or 2 fails (no network, Azure down, expired token), it logs a WARNING and runs the image already
-# here: a failed release never costs a run. The job's own exit code is the script's.
+# If the pull fails (no network, registry down), it logs a WARNING and runs the image already here: a
+# failed release never costs a run. The job's own exit code is the script's.
 #
 # Settings (environment; defaults in brackets):
 #   LDZ_HOME    folder with the archive and the settings files (required)
 #   RAW_DIR     the raw archive [$LDZ_HOME/raw]
-#   IMAGES_DIR  where release tarballs and release.json are kept [$LDZ_HOME/images]
-#   AZURE_ENV   release settings file [$LDZ_HOME/azure.env]; without it, step 1 is skipped
 #   ENV_FILES   settings files passed to the job, relative to LDZ_HOME, missing ones skipped
 #               ["db.env cds.env publish.env"]
-#   LDZ_IMAGE   the image to run [ldz-demand:latest]
+#   LDZ_IMAGE   the image to run [ghcr.io/rwbh-lab/ldz-demand:latest]; a version tag (…:0.2.0) pins a
+#               release, which is also how to roll back
+#   LDZ_PULL    0 to skip the pull and run the image already here [1]
 set -u
 
 JOB=${1:-daily}
 : "${LDZ_HOME:?set LDZ_HOME to the folder with the archive and the settings files}"
 RAW_DIR=${RAW_DIR:-$LDZ_HOME/raw}
-IMAGES_DIR=${IMAGES_DIR:-$LDZ_HOME/images}
-AZURE_ENV=${AZURE_ENV:-$LDZ_HOME/azure.env}
 ENV_FILES=${ENV_FILES:-db.env cds.env publish.env}
-IMAGE=${LDZ_IMAGE:-ldz-demand:latest}
+IMAGE=${LDZ_IMAGE:-ghcr.io/rwbh-lab/ldz-demand:latest}
+PULL=${LDZ_PULL:-1}
 TITLE_LABEL=org.opencontainers.image.title=ldz-demand
 
 log() { echo "$(date -u '+%Y-%m-%d %H:%M:%S') run_release: $*"; }
 
-# 1-2. the newest release, if there is one we haven't got
-if [ -f "$AZURE_ENV" ]; then
-    mkdir -p "$IMAGES_DIR"
-    result=$(docker run --rm --env-file "$AZURE_ENV" -v "$IMAGES_DIR:/out" "$IMAGE" \
-        ldz_demand.release fetch --out /out)
-    status=$?
-    last=$(printf '%s\n' "$result" | tail -n 1)
-    case "$status:$last" in
-        "0:LOAD "*)
-            file=${last#LOAD }
-            if docker load -i "$IMAGES_DIR/$file"; then
-                log "loaded $file"
-                docker image prune -f --filter "label=$TITLE_LABEL" > /dev/null  # the release it replaced
-            else
-                log "WARNING: docker load of $file failed; running the image already here"
-            fi ;;
-        "0:CURRENT")
-            log "already on the newest release" ;;
-        *)
-            log "WARNING: could not fetch the newest release (exit $status); running the image already here" ;;
-    esac
-else
-    log "no $AZURE_ENV, so no release check; running the image already here"
+# 1. the newest release
+if [ "$PULL" = 1 ]; then
+    if docker pull -q "$IMAGE" > /dev/null; then
+        docker image prune -f --filter "label=$TITLE_LABEL" > /dev/null  # the release it replaced, now untagged
+    else
+        log "WARNING: could not pull $IMAGE; running the image already here"
+    fi
 fi
 
-# 3. the job
+# 2. the job
 version=$(docker image inspect -f \
     '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
     "$IMAGE" 2>/dev/null)
