@@ -4,19 +4,21 @@ the model and the error pool refitted on gas days before it, and scored by lead 
 Nothing from the test winter enters the fit or the error pool.
 
     python -m ldz_demand.models.backtest refit [--season 2025/26]
-    python -m ldz_demand.models.backtest rerun [--season 2025/26] [--start D] [--end D] [--offset] [--spread] [--out runs]
-    python -m ldz_demand.models.backtest score [--season 2025/26] [--runs runs]
+    python -m ldz_demand.models.backtest rerun [--season 2025/26] [--start D] [--end D] [--offset] [--spread]
+    python -m ldz_demand.models.backtest score [--season 2025/26] [--offset] [--spread]
     python -m ldz_demand.models.backtest ensemble [--season 2025/26] [--also-from 2026-10-01]
     python -m ldz_demand.models.backtest bias [--season 2025/26]
 
 1. refit: the final model (fit.MODEL) fitted on usable days before the winter's first gas day (1 Oct), and the
    error pool from the forward out-of-sample residuals (experiment "final", final_predictions.csv) before then.
    A day with one LDZ repaired or missing is kept, that LDZ filled from the other 12 (fill_one_gap).
-2. rerun: forecast.forecast() then statistics() for each run (both files per run; a run already written is
-   skipped, so a rerun resumes). Options adjust the ensemble before the model sees it:
+2. rerun: forecast.forecast() then statistics() for each run, into demand_forecast_daily as source=backtest
+   under the model's id (model_id(): cwv-pre-winter-2526, -offset, -spread; docs/models.md). A run already
+   there for that model is skipped, so a rerun resumes. Options adjust the ensemble before the model sees it:
    --offset: subtract the ensemble - ERA5 offset per variable and LDZ (models/data/ens_offset_by_ldz.csv);
    --spread: scale each member's distance from the member mean per variable and lead (models/data/ens_spread_scale.csv).
-3. score: P10-P90 coverage, misses each side, widths, bias, MAE and a quantile score by area and lead day.
+3. score: the model's rows from demand_forecast_daily against closed-out actuals: P10-P90 coverage, misses each
+   side, widths, bias, MAE and a quantile score by area and lead day.
 4. ensemble: the ensemble mean and spread per run, LDZ, gas day and lead from the database (one grouped query).
 5. bias: ensemble mean - ERA5 by lead (by month, LDZ, forecast temperature and period), the offset per LDZ over
    leads 0-2, and the spread-skill ratio (error of the corrected mean / mean member spread).
@@ -24,7 +26,7 @@ Nothing from the test winter enters the fit or the error pool.
 Working files go to data/results/winter_<yy><yy>/ (winter_2526 for 2025/26; not committed). The score tables by
 lead are copied to models/data/results/winter_<yy><yy>/, kept with the package. Two parameter files are kept with the package and set by hand
 from the bias step: ens_offset_by_ldz.csv (from its offsets) and ens_spread_scale.csv (from its spread-skill).
-Read-only on the database.
+Writes only the backtest rows of demand_forecast_daily (rerun); the other steps read.
 """
 
 import argparse
@@ -36,6 +38,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ldz_demand import __version__
+from ldz_demand.data.datasets import DEMAND_FORECAST_DAILY
 from ldz_demand.models import demand, fit, forecast
 from ldz_demand.models import results as res
 
@@ -217,36 +221,48 @@ def read_spread(path=SPREAD_FILE) -> pd.Series:
     return pd.read_csv(path).set_index(["variable", "lead_days"])["scale"]
 
 
-def rerun(season: Season, start=None, end=None, offset=None, spread=None, out="runs") -> int:
-    """Forecast each run from start to end (default the season) into season.work / out; returns failures."""
+def model_id(season: Season, offset: bool = False, spread: bool = False) -> str:
+    """The backtest's model id in demand_forecast_daily: the model fitted before the season, and the ensemble
+    adjustments applied (an adjusted model is a new model: docs/models.md)."""
+    return f"cwv-pre-winter-{season.short}" + ("-offset" if offset else "") + ("-spread" if spread else "")
+
+
+def backtest_rows(store, season: Season, model: str, start=None, end=None, **filters) -> pd.DataFrame:
+    """The model's backtest rows for the season's runs (or start to end)."""
+    return store.read(DEMAND_FORECAST_DAILY, start=pd.Timestamp(start or season.start).date(),
+                      end=pd.Timestamp(end or season.end).date(), source="backtest", model=model, **filters)
+
+
+def rerun(season: Season, start=None, end=None, offset=None, spread=None) -> int:
+    """Forecast each run from start to end (default the season) into demand_forecast_daily; returns failures."""
     from ldz_demand.config import create_config
     from ldz_demand.data.store import get_store
 
     start, end = pd.Timestamp(start or season.start), pd.Timestamp(end or season.end)
+    model = model_id(season, offset is not None, spread is not None)
     if offset is not None:
         logger.info(f"Ensemble offsets subtracted: {offset.round(2).to_dict()}")
     if spread is not None:
         logger.info(f"Member spread scaled: {spread.to_dict()}")
-    store = AdjustedStore(get_store(create_config()), start, end, offset, spread)
+    base = get_store(create_config())
+    done = backtest_rows(base, season, model, start, end, ldz="GB", statistic="p50", lead_days=0)
+    done = {pd.Timestamp(d).date().isoformat() for d in done["run_date"].unique()}
+    store = AdjustedStore(base, start, end, offset, spread)
     fits = fit.load(season.fit_file)
     inputs = fit.model_inputs(store=store)  # ERA5 only; history() hides what a run couldn't have had
     pool = forecast.error_pool(pd.read_csv(season.pool_file, parse_dates=["gas_day"]))
-    label = f"pre{season.short}"
-    logger.info(f"Model {label}; error pool {len(pool)} days ({pool.index.min().date()} to {pool.index.max().date()})")
-    folder = season.work / out
-    folder.mkdir(parents=True, exist_ok=True)
+    logger.info(f"Model {model}; error pool {len(pool)} days ({pool.index.min().date()} to {pool.index.max().date()})"
+                f"; {len(done)} runs already in {DEMAND_FORECAST_DAILY.name}")
     runs = [d.date().isoformat() for d in pd.date_range(start, end)]
     failed = 0
     for i, run in enumerate(runs, 1):
-        members, stats = folder / f"{run}_members.csv.gz", folder / f"{run}_stats.csv.gz"
-        if members.exists() and stats.exists():
+        if run in done:
             continue
         t = time.monotonic()
         try:
             fc = forecast.forecast(run, fits, inputs, store)
-            st = forecast.statistics(fc, pool).assign(model=label)
-            fc.round({"demand": 3}).to_csv(members, index=False)
-            st.to_csv(stats, index=False)
+            st = forecast.statistics(fc, pool).assign(source="backtest", model=model, release=__version__)
+            base.write(DEMAND_FORECAST_DAILY, st, on_conflict="replace")
             gb0 = forecast.summary(st).query("ldz == 'GB' and lead_days == 0").iloc[0]
             logger.info(f"[{i}/{len(runs)}] {run}: {fc['bridged_days'].iloc[0]} warm-up days bridged; GB lead 0 "
                         f"P10 {gb0['p10']:.0f} P50 {gb0['p50']:.0f} P90 {gb0['p90']:.0f}; {time.monotonic() - t:.0f} s")
@@ -290,11 +306,17 @@ def scores_by_lead(x: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([by_area, pooled], ignore_index=True).round(4)
 
 
-def score(season: Season, runs="runs", actuals: pd.DataFrame | None = None) -> pd.DataFrame:
-    """Scores of season.work / runs against closed-out (D+6) actuals; writes scored and score tables."""
-    suffix = "" if runs == "runs" else "_" + runs.removeprefix("runs_")
-    files = sorted((season.work / runs).glob("*_stats.csv.gz"))
-    stats = pd.concat([pd.read_csv(f, parse_dates=["run_date", "gas_day"]) for f in files])
+def score(season: Season, model: str, actuals: pd.DataFrame | None = None, store=None) -> pd.DataFrame:
+    """Scores of the model's backtest rows against closed-out (D+6) actuals; writes scored and score tables
+    (suffix from the id: scores_by_lead.csv, scores_by_lead_offset.csv, scores_by_lead_offset_spread.csv)."""
+    from ldz_demand.config import create_config
+    from ldz_demand.data.store import get_store
+
+    suffix = model.removeprefix(model_id(season)).replace("-", "_")
+    stats = backtest_rows(store or get_store(create_config()), season, model)
+    if stats.empty:
+        raise SystemExit(f"No backtest rows for {model}: run the rerun step first")
+    stats["run_date"], stats["gas_day"] = pd.to_datetime(stats["run_date"]), pd.to_datetime(stats["gas_day"])
     fc = forecast.summary(stats[~stats["statistic"].str.startswith("period_")])
     act = forecast.actuals(since=season.start.date().isoformat()) if actuals is None else actuals
     act = act[~act["provisional"]][["gas_day", "ldz", "actual"]]
@@ -306,7 +328,7 @@ def score(season: Season, runs="runs", actuals: pd.DataFrame | None = None) -> p
     scores.to_csv(season.kept / f"scores_by_lead{suffix}.csv", index=False)
     show = ["lead_days", "n", *list(SCORE_COLUMNS)[1:]]
     for area in ("GB", "LDZs"):
-        print(f"\n{area}  ({runs}, winter {season.name}, {x['run_date'].nunique()} runs, closed-out actuals)")
+        print(f"\n{area}  ({model}, winter {season.name}, {x['run_date'].nunique()} runs, closed-out actuals)")
         print(scores[scores["ldz"] == area][show].to_string(index=False))
     return scores
 
@@ -407,9 +429,9 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--end", help="last run date (default 31 Mar)")
             p.add_argument("--offset", nargs="?", const=OFFSET_FILE, help=f"subtract offsets (default {OFFSET_FILE.name})")
             p.add_argument("--spread", nargs="?", const=SPREAD_FILE, help=f"scale member spread (default {SPREAD_FILE.name})")
-            p.add_argument("--out", default="runs", help="output folder in the season's working folder")
         if name == "score":
-            p.add_argument("--runs", default="runs", help="the rerun's folder, e.g. runs_offset")
+            p.add_argument("--offset", action="store_true", help="the model with offsets (as rerun --offset)")
+            p.add_argument("--spread", action="store_true", help="the model with the spread scaled (as rerun --spread)")
         if name == "ensemble":
             p.add_argument("--also-from", help="also every run from this date (e.g. later live runs)")
     args = parser.parse_args(argv)
@@ -422,9 +444,9 @@ def main(argv: list[str] | None = None) -> int:
         print(refit_check(season, fits, frames).to_string(index=False))
     elif args.step == "rerun":
         return 1 if rerun(season, args.start, args.end, read_offset(args.offset) if args.offset else None,
-                          read_spread(args.spread) if args.spread else None, args.out) else 0
+                          read_spread(args.spread) if args.spread else None) else 0
     elif args.step == "score":
-        score(season, args.runs)
+        score(season, model_id(season, args.offset, args.spread))
     elif args.step == "ensemble":
         ensemble_means(season, args.also_from)
     else:

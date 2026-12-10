@@ -62,3 +62,44 @@ def test_scores_count_coverage_misses_and_pool_the_ldzs():
     assert s.loc["SC", "cover_80"] == 1 and s.loc["SE", "above_p90"] == 1 and s.loc["GB", "cover_80"] == 1
     assert s.loc["LDZs", "n"] == 2 and s.loc["LDZs", "cover_80"] == 0.5
     assert s.loc["SC", "bias"] == 0 and s.loc["SE", "bias"] == pytest.approx(round(-20 / 120, 4))
+
+
+def test_model_ids_name_the_fit_and_the_adjustments():
+    s = bt.Season("2025/26")
+    assert bt.model_id(s) == "cwv-pre-winter-2526"
+    assert bt.model_id(s, offset=True) == "cwv-pre-winter-2526-offset"
+    assert bt.model_id(s, offset=True, spread=True) == "cwv-pre-winter-2526-offset-spread"
+
+
+class _Store:
+    """read() filters canned demand_forecast_daily rows like the database (run_date range, equality filters)."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def read(self, dataset, start=None, end=None, **filters):
+        df = self.rows
+        df = df[(df["run_date"] >= pd.Timestamp(start)) & (df["run_date"] <= pd.Timestamp(end))]
+        for k, v in filters.items():
+            df = df[df[k] == v]
+        return df.copy()
+
+
+def test_score_reads_only_the_models_backtest_rows(tmp_path):
+    s = bt.Season("2025/26")
+    s.work, s.kept = tmp_path / "work", tmp_path / "kept"
+    s.work.mkdir()
+    stats = [f"p{p:02d}" for p in bt.QUANTILES] + ["weather_p10", "weather_p90"]
+
+    def rows(source, model, value):
+        return [{"run_date": pd.Timestamp("2025-12-01"), "gas_day": pd.Timestamp("2025-12-01"), "lead_days": 0,
+                 "ldz": "SC", "statistic": st, "value": value, "source": source, "model": model} for st in stats]
+    store = _Store(pd.DataFrame(rows("backtest", "cwv-pre-winter-2526-offset", 100.0)
+                                + rows("backtest", "cwv-pre-winter-2526", 50.0) + rows("live", "cwv-2026-10-14", 70.0)))
+    actuals = pd.DataFrame({"gas_day": [pd.Timestamp("2025-12-01")], "ldz": ["SC"], "actual": [100.0],
+                            "provisional": [False]})
+    scores = bt.score(s, "cwv-pre-winter-2526-offset", actuals, store).set_index("ldz")
+    assert scores.loc["SC", "n"] == 1 and scores.loc["SC", "bias"] == 0   # only the offset model's rows (100)
+    assert (s.kept / "scores_by_lead_offset.csv").exists()
+    with pytest.raises(SystemExit):
+        bt.score(s, "cwv-pre-winter-2526-spread", actuals, store)   # nothing rerun for it

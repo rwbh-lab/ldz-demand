@@ -628,7 +628,7 @@ print((100 * (total_kwh - parts) / total_kwh).describe())   # SE 2026: mean ~1%,
 | `python -m ldz_demand.models.fit` | Fit the final model on every usable day → `models/data/final_fit.csv` |
 | `python -m ldz_demand.models.results` | Export the compact results bundle for the dashboard → `models/data/results/` |
 | `python -m ldz_demand.models.forecast DATE… \| --missing` | Demand forecasts from ensemble runs → `demand_forecast_daily` |
-| `python -m ldz_demand.models.backtest refit \| rerun \| score \| ensemble \| bias [--season 2025/26]` | Forecast backtest over a past winter: refit before it, rerun its ensemble runs, score by lead day → `data/results/winter_2526/` |
+| `python -m ldz_demand.models.backtest refit \| rerun \| score \| ensemble \| bias [--season 2025/26]` | Forecast backtest over a past winter: refit before it, rerun its ensemble runs into `demand_forecast_daily` (`source = backtest`, [models.md](models.md)), score by lead day → `models/data/results/winter_2526/` |
 | `python -m ldz_demand.dashboard` | Serve all dashboard pages (overview at /), forecasting new ensemble runs first |
 | `python -m ldz_demand.jobs daily [--list]` | The scheduled daily job ([§5.4](#54-scheduled-jobs-docker)); usually run in the Docker image |
 | `python -m ldz_demand.db status` | MySQL: connection check + migration status |
