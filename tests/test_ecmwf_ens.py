@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from ldz_demand.data.ingest.ecmwf_ens import (ENSIngestor, IncompleteStep, archived_runs, check_step, crop, load_run,
+from ldz_demand.data.ingest.ecmwf_ens import (ENSIngestor, IncompleteStep, archived_runs, check_step, crop, has_extremes, load_run,
                                              parse_steps)
 
 AREA = [61, -8.5, 49.5, 2.0]
@@ -355,3 +355,30 @@ def test_with_a_scratch_folder_the_global_files_never_touch_the_archive(tmp_path
     assert ing.pull(RUN).exists()
     assert seen and all(p.parent == scratch for p in seen)
     assert not list(scratch.iterdir())                         # its temporary folder is removed
+
+
+def test_a_run_before_the_extremes_were_published_is_archived_without_them(tmp_path):
+    early = datetime(2024, 10, 1)
+
+    def read_early(path):  # what read_step gives when the extremes aren't in the download: NaN throughout
+        ds = global_step(int(Path(path).read_text()))
+        return ds.assign(tmin=ds["tmin"] * np.nan, tmax=ds["tmax"] * np.nan)
+
+    client = FakeClient()
+    ing = ENSIngestor(tmp_path / "raw", AREA, steps=[0, 3, 360], client=client, reader=read_early, members=3, pause=0,
+                      retry_wait=0)
+    path = ing.pull(early)
+    assert [r["param"] for _, r in client.requests][1:] == [["2t", "10u", "10v", "ssrd", "tp"]] * 2  # not asked for
+    assert "tmin" not in xr.open_dataset(path) and "mn2t" not in xr.open_dataset(path).attrs["params"]
+    ds = load_run(tmp_path / "raw", early)
+    assert {"t2m", "ssrd", "tp"} <= set(ds.data_vars) and "tmin" not in ds
+
+
+def test_extremes_are_checked_only_for_runs_that_have_them():
+    ds = global_step(3)
+    ds["tmin"][:], ds["tmax"][:] = np.nan, np.nan
+    check_step(ds, 3, members=3, extremes=False)
+    with pytest.raises(IncompleteStep, match="tmin"):
+        check_step(ds, 3, members=3)
+    assert has_extremes(datetime(2024, 11, 13)) and not has_extremes(datetime(2024, 11, 12))
+    assert has_extremes(None)

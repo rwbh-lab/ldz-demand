@@ -28,7 +28,9 @@ Run as a script:
     python -m ldz_demand.data.ingest.ecmwf_ens backfill 2025-10-01 2026-03-31 --downloads 3  # past runs (AWS)
 
 Past runs: the cloud mirrors keep the open data from 18 Jan 2023 (AWS); 0.25° with every variable above
-from 1 Feb 2024 (0.4° and temperature, wind and precipitation only before). The mirrors throttle, so
+from 1 Feb 2024 (0.4° and temperature, wind and precipitation only before); the 2 m temperature minimum /
+maximum only from 13 Nov 2024 (EXTREMES_FROM): earlier runs are archived without tmin / tmax, as the runs
+the daily job archived before 13 Oct 2026 lack the extra variables. The mirrors throttle, so
 fewer steps download at once there, and a throttled step waits longer and is tried more often.
     python -m ldz_demand.data.ingest.ecmwf_ens status                  # archived runs
 """
@@ -59,6 +61,7 @@ logger = logging.getLogger(__name__)
 PARAMS = ["2t", "10u", "10v"]                 # instantaneous: every step
 ACCUMULATED = ["ssrd", "tp"]                    # from the start of the run: steps after 0
 EXTREMES = {3: ["mn2t3", "mx2t3"], 6: ["mn2t6", "mx2t6"]}  # over the period since the last step
+EXTREMES_FROM = date(2024, 11, 13)  # the first run with the extremes in the open data (the mirrors' index files)
 # cfgrib variable name -> our name
 VARIABLES = {"t2m": "t2m", "u10": "u10", "v10": "v10", "ssrd": "ssrd", "tp": "tp",
              "mn2t3": "tmin", "mx2t3": "tmax", "mn2t6": "tmin", "mx2t6": "tmax"}
@@ -86,7 +89,7 @@ MEMBERS = 50            # perturbed members per run (pf 1-50; no control)
 ATTRIBUTION = "Contains ECMWF open data (CC-BY-4.0), https://www.ecmwf.int/en/forecasts/datasets/open-data"
 
 
-def step_params(step: int) -> list[str]:
+def step_params(step: int, run: datetime | None = None) -> list[str]:
     """
     The fields to download for a step. Extremes are published over the 3 h (to 144 h) or 6 h (after)
     before each step, so with the standard steps they cover the whole forecast; with a sparser step
@@ -94,7 +97,14 @@ def step_params(step: int) -> list[str]:
     """
     if step == 0:
         return list(PARAMS)
+    if not has_extremes(run):
+        return PARAMS + ACCUMULATED
     return PARAMS + ACCUMULATED + EXTREMES[3 if step <= 144 else 6]
+
+
+def has_extremes(run: datetime | None) -> bool:
+    """Whether the open data has the 2 m temperature minimum / maximum for this run (None: a current run)."""
+    return run is None or run.date() >= EXTREMES_FROM
 
 
 def is_throttled(exc: BaseException) -> bool:
@@ -266,7 +276,7 @@ class ENSIngestor:
                         saved = work / f"step_{step:03d}.nc"
                         try:
                             ds = crop(self.reader(grib), self.area)
-                            check_step(ds, step, self.members)
+                            check_step(ds, step, self.members, extremes=has_extremes(run))
                         except Exception as exc:
                             decode_failures[step] = decode_failures.get(step, 0) + 1
                             if decode_failures[step] == STEP_ATTEMPTS:
@@ -304,7 +314,7 @@ class ENSIngestor:
         while True:
             try:
                 self.client.retrieve(date=run.strftime("%Y-%m-%d"), time=run.hour, stream="enfo", type="pf",
-                                     param=step_params(step), step=step, target=str(grib))
+                                     param=step_params(step, run), step=step, target=str(grib))
                 break
             except Exception as exc:
                 grib.unlink(missing_ok=True)  # never resume from a half-written file
@@ -334,10 +344,14 @@ class ENSIngestor:
     def _combine(self, run: datetime, work: Path, final: Path, started: datetime) -> None:
         parts = [xr.open_dataset(work / f"step_{s:03d}.nc") for s in self.steps]
         ds = xr.concat(parts, dim="step", coords=["valid_time"], compat="override").sortby("step")
+        extremes = has_extremes(run)
+        if not extremes:  # not published for this run: left out, not stored as NaN
+            ds = ds.drop_vars(["tmin", "tmax"])
         ds.attrs.update({
             "title": "ECMWF IFS ensemble (ENS), cropped to GB",
             "run": f"{run:%Y-%m-%dT%H:%M}Z", "source": self.source, "stream": "enfo", "type": "pf (members 1-50)",
-            "params": ", ".join(PARAMS + ACCUMULATED) + ", mn2t3/mx2t3 (to 144 h), mn2t6/mx2t6 (after)",
+            "params": ", ".join(PARAMS + ACCUMULATED)
+                      + (", mn2t3/mx2t3 (to 144 h), mn2t6/mx2t6 (after)" if extremes else ""),
             "steps_h": ",".join(map(str, self.steps)),
             "area_nwse": ", ".join(map(str, self.area)),
             "downloaded": f"{started:%Y-%m-%dT%H:%M}Z to {datetime.now(timezone.utc):%Y-%m-%dT%H:%M}Z",
@@ -401,9 +415,10 @@ class IncompleteStep(ValueError):
     """A decoded step lacks members, or holds some as NaN (a GRIB message skipped while reading)."""
 
 
-def check_step(ds: xr.Dataset, step: int, members: int = MEMBERS) -> None:
+def check_step(ds: xr.Dataset, step: int, members: int = MEMBERS, extremes: bool = True) -> None:
     """Raise IncompleteStep unless every variable has members 1..`members`, none of them all NaN.
-    tmin/tmax are NaN throughout at step 0 (no period yet) and are not checked there."""
+    tmin/tmax are NaN throughout at step 0 (no period yet), and in runs before EXTREMES_FROM (extremes=False):
+    not checked there."""
     expected = list(range(1, members + 1))
     if ds["number"].values.tolist() != expected:
         got = ds["number"].values.tolist()
@@ -411,7 +426,7 @@ def check_step(ds: xr.Dataset, step: int, members: int = MEMBERS) -> None:
                              f"(missing {sorted(set(expected) - set(got))[:10]})")
     problems = []
     for name in ds.data_vars:
-        if step == 0 and name in ("tmin", "tmax"):
+        if (step == 0 or not extremes) and name in ("tmin", "tmax"):
             continue
         empty = ds[name].isnull().all([d for d in ds[name].dims if d != "number"])
         if bool(empty.any()):
@@ -477,9 +492,10 @@ def load_run(raw_dir: Path, run: datetime) -> xr.Dataset:
         seconds = (out["time"].diff("time") / np.timedelta64(1, "s")).astype(float)
         out["ssrd"] = (ds["ssrd"].diff("time") / seconds).reindex(time=out["time"])  # J m-2 -> mean W m-2
         out["tp"] = (ds["tp"].diff("time") * 1000).clip(min=0).reindex(time=out["time"])  # m -> mm
+        out["ssrd"].attrs["units"], out["tp"].attrs["units"] = "W m-2", "mm"
+    if "tmin" in ds:  # not in runs before EXTREMES_FROM
         out["tmin"], out["tmax"] = ds["tmin"] - 273.15, ds["tmax"] - 273.15
-        for name, unit in (("ssrd", "W m-2"), ("tp", "mm"), ("tmin", "degC"), ("tmax", "degC")):
-            out[name].attrs["units"] = unit
+        out["tmin"].attrs["units"] = out["tmax"].attrs["units"] = "degC"
     return out
 
 
