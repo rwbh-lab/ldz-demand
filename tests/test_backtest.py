@@ -103,3 +103,32 @@ def test_score_reads_only_the_models_backtest_rows(tmp_path):
     assert (s.kept / "scores_by_lead_offset.csv").exists()
     with pytest.raises(SystemExit):
         bt.score(s, "cwv-pre-winter-2526-spread", actuals, store)   # nothing rerun for it
+
+
+def test_lead_correction_model_ids_name_the_winter_it_was_fitted_on():
+    test, train = bt.Season("2024/25"), bt.Season("2025/26")
+    assert bt.model_id(test, leadcorr=train) == "cwv-pre-winter-2425-leadcorr2526"
+    assert bt.model_id(test) == "cwv-pre-winter-2425"
+
+
+def test_lead_correction_is_a_line_through_gb_bias_and_ignores_the_ldzs():
+    leads = np.arange(14)
+    gb = pd.DataFrame({"ldz": "GB", "lead_days": leads, "bias": 0.002 + 0.008 * leads})
+    ea = pd.DataFrame({"ldz": "EA", "lead_days": leads, "bias": 0.5})
+    c = bt.fit_lead_correction(pd.concat([gb, ea]))
+    assert c["intercept"].iloc[0] == pytest.approx(0.002) and c["slope"].iloc[0] == pytest.approx(0.008)
+    # the factor undoes the line: a P50 biased by the line comes back to the actual
+    assert np.allclose(c["factor"] * (1 + c["line"]), 1, atol=1e-4)
+
+
+def test_applying_the_lead_correction_scales_every_area_by_its_lead_and_drops_period_rows():
+    corr = pd.DataFrame({"lead_days": [0, 1], "factor": [1.0, 0.9]})
+    rows = pd.DataFrame({"lead_days": [0, 1, 1, 1, 1], "ldz": ["EA", "EA", "NT", "GB", "GB"],
+                         "statistic": ["p50", "p50", "p50", "p50", "period_p50"],
+                         "value": [100.0, 100.0, 50.0, 150.0, 140.0]})
+    out = bt.apply_lead_correction(rows, corr)
+    assert out["value"].tolist() == [100.0, 90.0, 45.0, 135.0]
+    # GB stays the sum of its LDZs
+    assert out.loc[out["ldz"] == "GB", "value"].iloc[0] == pytest.approx(out.query("lead_days == 1 and ldz != 'GB'")["value"].sum())
+    with pytest.raises(ValueError):
+        bt.apply_lead_correction(rows.assign(lead_days=2), corr)

@@ -5,7 +5,8 @@ Nothing from the test winter enters the fit or the error pool.
 
     python -m ldz_demand.models.backtest refit [--season 2025/26]
     python -m ldz_demand.models.backtest rerun [--season 2025/26] [--start D] [--end D] [--offset] [--spread]
-    python -m ldz_demand.models.backtest score [--season 2025/26] [--offset] [--spread]
+    python -m ldz_demand.models.backtest score [--season 2025/26] [--offset] [--spread] [--leadcorr 2024/25]
+    python -m ldz_demand.models.backtest leadcorr --season 2024/25 --from 2025/26
     python -m ldz_demand.models.backtest ensemble [--season 2025/26] [--also-from 2026-10-01]
     python -m ldz_demand.models.backtest bias [--season 2025/26]
 
@@ -17,6 +18,8 @@ Nothing from the test winter enters the fit or the error pool.
    there for that model is skipped, so a rerun resumes. Options adjust the ensemble before the model sees it:
    --offset: subtract the ensemble - ERA5 offset per variable and LDZ (models/data/ens_offset_by_ldz.csv);
    --spread: scale each member's distance from the member mean per variable and lead (models/data/ens_spread_scale.csv).
+   leadcorr: the season's base rows scaled by lead day with the GB bias line fitted on another winter
+   (fit_lead_correction): the out-of-sample test of a lead correction, written as cwv-pre-winter-2425-leadcorr2526.
 3. score: the model's rows from demand_forecast_daily against closed-out actuals: P10-P90 coverage, misses each
    side, widths, bias, MAE and a quantile score by area and lead day.
 4. ensemble: the ensemble mean and spread per run, LDZ, gas day and lead from the database (one grouped query).
@@ -26,7 +29,7 @@ Nothing from the test winter enters the fit or the error pool.
 Working files go to data/results/winter_<yy><yy>/ (winter_2526 for 2025/26; not committed). The score tables by
 lead are copied to models/data/results/winter_<yy><yy>/, kept with the package. Two parameter files are kept with the package and set by hand
 from the bias step: ens_offset_by_ldz.csv (from its offsets) and ens_spread_scale.csv (from its spread-skill).
-Writes only the backtest rows of demand_forecast_daily (rerun); the other steps read.
+Writes only the backtest rows of demand_forecast_daily (rerun, leadcorr); the other steps read.
 """
 
 import argparse
@@ -221,10 +224,12 @@ def read_spread(path=SPREAD_FILE) -> pd.Series:
     return pd.read_csv(path).set_index(["variable", "lead_days"])["scale"]
 
 
-def model_id(season: Season, offset: bool = False, spread: bool = False) -> str:
+def model_id(season: Season, offset: bool = False, spread: bool = False, leadcorr: "Season | None" = None) -> str:
     """The backtest's model id in demand_forecast_daily: the model fitted before the season, and the ensemble
-    adjustments applied (an adjusted model is a new model: docs/models.md)."""
-    return f"cwv-pre-winter-{season.short}" + ("-offset" if offset else "") + ("-spread" if spread else "")
+    adjustments applied (an adjusted model is a new model: docs/models.md); leadcorr: the winter whose GB bias
+    line scales the forecast by lead day."""
+    return (f"cwv-pre-winter-{season.short}" + ("-offset" if offset else "") + ("-spread" if spread else "")
+            + (f"-leadcorr{leadcorr.short}" if leadcorr else ""))
 
 
 def backtest_rows(store, season: Season, model: str, start=None, end=None, **filters) -> pd.DataFrame:
@@ -282,6 +287,56 @@ SCORE_COLUMNS = {"n": ("in80", "size"), "cover_80": ("in80", "mean"), "below_p10
                  "qscore": ("qscore", "mean")}
 
 
+# --- lead correction: one line per winter, fitted on GB, the same for every LDZ ---------------------------------
+
+def fit_lead_correction(scores: pd.DataFrame) -> pd.DataFrame:
+    """A straight line through GB's P50 bias by lead day (scores_by_lead: bias = (p50 - actual) / actual), and the
+    factor that removes it, 1 / (1 + line). Fitted on GB: each LDZ's own bias beyond the shared part did not
+    carry from one winter to the next (2024/25 vs 2025/26), so one factor per lead applies to every LDZ, which
+    keeps GB the sum of the LDZs."""
+    gb = scores[scores["ldz"] == "GB"].sort_values("lead_days")
+    slope, intercept = np.polyfit(gb["lead_days"], gb["bias"], 1)
+    line = intercept + slope * gb["lead_days"]
+    return pd.DataFrame({"lead_days": gb["lead_days"].to_numpy(), "bias": gb["bias"].to_numpy(),
+                         "line": line.round(5).to_numpy(), "factor": (1 / (1 + line)).round(5).to_numpy(),
+                         "intercept": round(intercept, 5), "slope": round(slope, 5)})
+
+
+def apply_lead_correction(rows: pd.DataFrame, correction: pd.DataFrame) -> pd.DataFrame:
+    """Forecast rows with every value scaled by its lead day's factor. Every statistic stored (mean, percentiles,
+    weather P10/P90) scales with demand, so this equals scaling each member in the forecast. Period means span
+    several leads and are left out."""
+    rows = rows[~rows["statistic"].str.startswith("period_")]
+    factor = rows["lead_days"].map(correction.set_index("lead_days")["factor"])
+    if factor.isna().any():
+        raise ValueError(f"No lead correction for lead days {sorted(rows.loc[factor.isna(), 'lead_days'].unique())}")
+    return rows.assign(value=(rows["value"] * factor).round(2))
+
+
+def leadcorr(season: Season, train: Season, store=None) -> int:
+    """The season's base backtest rows scaled with the lead correction fitted on the train winter's base scores
+    (its kept scores_by_lead.csv), written as model_id(season, leadcorr=train). Returns the rows written."""
+    from ldz_demand.config import create_config
+    from ldz_demand.data.store import get_store
+
+    if train.name == season.name:
+        raise SystemExit("Fit the lead correction on another winter than the one it is tested on")
+    correction = fit_lead_correction(pd.read_csv(train.kept / "scores_by_lead.csv"))
+    correction.to_csv(train.kept / "lead_correction.csv", index=False)
+    logger.info(f"Lead correction from {train.name}: GB bias {correction['intercept'].iloc[0]:+.4f} "
+                f"{correction['slope'].iloc[0]:+.4f} x lead; factor {correction['factor'].iloc[0]:.4f} at lead 0, "
+                f"{correction['factor'].iloc[-1]:.4f} at lead {correction['lead_days'].iloc[-1]}")
+    store = store or get_store(create_config())
+    base = backtest_rows(store, season, model_id(season))
+    if base.empty:
+        raise SystemExit(f"No backtest rows for {model_id(season)}: run the rerun step first")
+    model = model_id(season, leadcorr=train)
+    out = apply_lead_correction(base, correction).assign(model=model, release=__version__)
+    n = store.write(DEMAND_FORECAST_DAILY, out, on_conflict="replace")
+    logger.info(f"{model}: {out['run_date'].nunique()} runs, {n} rows")
+    return n
+
+
 def score_rows(x: pd.DataFrame) -> pd.DataFrame:
     """Forecast rows (forecast.summary() with an actual column) with the per-row scores added."""
     a = x["actual"]
@@ -308,7 +363,7 @@ def scores_by_lead(x: pd.DataFrame) -> pd.DataFrame:
 
 def score(season: Season, model: str, actuals: pd.DataFrame | None = None, store=None) -> pd.DataFrame:
     """Scores of the model's backtest rows against closed-out (D+6) actuals; writes scored and score tables
-    (suffix from the id: scores_by_lead.csv, scores_by_lead_offset.csv, scores_by_lead_offset_spread.csv)."""
+    (suffix from the id: scores_by_lead.csv, scores_by_lead_offset.csv, scores_by_lead_leadcorr2526.csv, ...)."""
     from ldz_demand.config import create_config
     from ldz_demand.data.store import get_store
 
@@ -421,7 +476,7 @@ def bias_report(season: Season) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m ldz_demand.models.backtest", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="step", required=True)
-    for name in ("refit", "rerun", "score", "ensemble", "bias"):
+    for name in ("refit", "rerun", "leadcorr", "score", "ensemble", "bias"):
         p = sub.add_parser(name)
         p.add_argument("--season", default="2025/26", help="the test winter, e.g. 2025/26")
         if name == "rerun":
@@ -432,6 +487,9 @@ def main(argv: list[str] | None = None) -> int:
         if name == "score":
             p.add_argument("--offset", action="store_true", help="the model with offsets (as rerun --offset)")
             p.add_argument("--spread", action="store_true", help="the model with the spread scaled (as rerun --spread)")
+            p.add_argument("--leadcorr", metavar="WINTER", help="the model with the lead correction from this winter")
+        if name == "leadcorr":
+            p.add_argument("--from", dest="train", required=True, help="the winter the correction is fitted on")
         if name == "ensemble":
             p.add_argument("--also-from", help="also every run from this date (e.g. later live runs)")
     args = parser.parse_args(argv)
@@ -446,7 +504,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if rerun(season, args.start, args.end, read_offset(args.offset) if args.offset else None,
                           read_spread(args.spread) if args.spread else None) else 0
     elif args.step == "score":
-        score(season, model_id(season, args.offset, args.spread))
+        score(season, model_id(season, args.offset, args.spread, Season(args.leadcorr) if args.leadcorr else None))
+    elif args.step == "leadcorr":
+        leadcorr(season, Season(args.train))
     elif args.step == "ensemble":
         ensemble_means(season, args.also_from)
     else:

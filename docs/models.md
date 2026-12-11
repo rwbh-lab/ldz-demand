@@ -30,5 +30,10 @@ The dashboard and the daily job read `source = 'live'` only.
 | `cwv-pre-winter-2526-offset` | backtest | 2025/26 winter | `cwv-pre-winter-2526`, with the ensemble corrected before the model sees it: the mean ensemble − ERA5 difference over leads 0–2, per variable and LDZ, subtracted from every member |
 | `cwv-pre-winter-2526-offset-spread` | backtest | 2025/26 winter | `cwv-pre-winter-2526-offset`, with each member's distance from the member mean also scaled per variable and lead, so the spread matches the error of the corrected mean |
 
+| `cwv-pre-winter-2425` | backtest | 2024/25 winter | The same model fitted only on days before 1 Oct 2024, with the error pool from before then (one year, from 1 Oct 2023) |
+| `cwv-pre-winter-2425-leadcorr2526` | backtest | 2024/25 winter | `cwv-pre-winter-2425` with every value scaled by lead day by 1 / (1 + a straight line through the 2025/26 winter's GB P50 bias by lead). One factor per lead for GB and every LDZ, so GB stays their sum. Out of sample: the correction comes from the other winter |
+| `cwv-pre-winter-2526-leadcorr2425` | backtest | 2025/26 winter | The same the other way round: `cwv-pre-winter-2526` scaled with the line from 2024/25 |
+
 The offset and the spread scale were set from the 2025/26 winter's own ensemble and ERA5, so those two
-adjustments are in sample, even though the model fit is not.
+adjustments are in sample, even though the model fit is not. The lead corrections are fitted on GB, not per
+LDZ: each LDZ's bias beyond the shared part did not carry from one winter to the next.
